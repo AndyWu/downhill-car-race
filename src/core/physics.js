@@ -369,7 +369,7 @@ export function createVehicleBody(specIn, world, opts = {}) {
       lastHad.fill(false);
       if (cornTrack) {   // rescue / teleport: no stale progress buffer, pin / rub timers, wall contact or latch state (the cart was rescued twice in 0.2 s, and a chained test started dead)
         state._pwN = 0; state._pwA = 0; if (state._pwB) state._pwB.fill(0);
-        state._rub = 0; state._cornN = 0; state._cornAge = 99; state._wAge = 99; state._edge = false; state._deepT = 0;
+        state._rub = 0; state._cornN = 0; state._cornAge = 99; state._wAge = 99; state._edge = false; state._deepT = 0; state._prevLat = null; state._latV = 0; state._hN = 0;
         for (const c of state.wheelContacts) { c.contact = false; c.compression = 0; c.load = 0; c.slip = 0; }
         state.sinceRec = 0;
         const ls = state._lastSt || 0;   // a wheel still held hard over after a rescue: ignore that direction briefly so the cart is not driven straight back into the corn
@@ -402,7 +402,7 @@ export function createVehicleBody(specIn, world, opts = {}) {
         const sgL = state.lateral >= 0 ? 1 : -1, hwC = (world.track.sampleAt(Math.max(0, state.s)).width || 3.5) / 2, dpL = Math.abs(state.lateral) - hwC;
         state._deepT = dpL > 0.3 ? (state._deepT || 0) + dt : Math.max(0, (state._deepT || 0) - dt * 0.5);
         const dLat = state._prevLat == null ? 0 : (state.lateral - state._prevLat) / dt;
-        if (!state._cLatch && state._deepT > 1.5 && stIn * sgL > 0.5) { state._cLatch = sgL; state._cLatchT = 0; state._cLatchPost = false; }
+        if (!state._cLatch && state._deepT > 0.5 && stIn * sgL > 0.5) { state._cLatch = sgL; state._cLatchT = 0; state._cLatchPost = false; }
         if (state._cLatch) {
           state._cLatchT += dt;
           const held = stIn * state._cLatch;
@@ -424,9 +424,10 @@ export function createVehicleBody(specIn, world, opts = {}) {
           else stIn = clamp(-0.9 * dLatH, -0.5, 0.5);
         }
       } else if (cornTrack) state._hN = 0;
-      if (cornTrack && !state.aiCart) { state._prevLat = state.lateral; state._lastSt = stRaw; }   // (after the latch has run: _lastSt is the wheel as held, _prevLat feeds its lane-keeping nudge)
-      if (cornTrack && !state.aiCart && state.s > 3 && Math.abs(state.lateral) > 1.6 && world.track && world.track.sampleAt) {   // corn: steering further into the corn gives way once a wheel is well in (a held full lock cannot dig the cart into the wall)
-        const hwD = (world.track.sampleAt(Math.max(0, state.s)).width || 3.5) / 2, dpt = Math.abs(state.lateral) - hwD;
+      if (cornTrack && !state.aiCart) { state._latV = state._prevLat == null ? 0 : clamp((state.lateral - state._prevLat) / dt, -8, 8); state._prevLat = state.lateral; state._lastSt = stRaw; }   // (after the latch has run: _lastSt is the wheel as held, _prevLat feeds its lane-keeping nudge)
+      if (cornTrack && !state.aiCart && state.s > 3 && Math.abs(state.lateral) > 0.8 && world.track && world.track.sampleAt) {   // corn: steering further into the corn gives way once a wheel is well in (a held full lock cannot dig the cart into the wall)
+        const hwD = (world.track.sampleAt(Math.max(0, state.s)).width || 3.5) / 2, dLatD = state._latV * Math.sign(state.lateral);
+        const dpt = Math.abs(state.lateral) + 0.3 * Math.max(0, dLatD) - hwD;   // 0.3 s look-ahead: a held wheel eases off just before the wall, so the first hit is a glancing one
         if (dpt > 0.15 && stIn * state.lateral > 0) stIn *= clamp(1 - 4 * (dpt - 0.15), 0, 1);
       }
       const tgt = stIn * lock * (0.35 + 0.65 * steerScale);
