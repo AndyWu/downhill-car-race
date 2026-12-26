@@ -94,7 +94,9 @@ export function installFog() {
 		roughnessFactor = mix( roughnessFactor, 0.85, gsc );
 	}
 #endif
-` + C.lights_physical_fragment.replace('material.roughness = max( roughnessFactor, 0.0525 );', 'material.roughness = max( roughnessFactor * ( 1.0 - 0.6 * gfxWet ), 0.0525 );');
+` + C.lights_physical_fragment.replace('vec3 dxy = max( abs( dFdx( nonPerturbedNormal ) ), abs( dFdy( nonPerturbedNormal ) ) );', /* glsl */`vec3 dxy = max( abs( dFdx( nonPerturbedNormal ) ), abs( dFdy( nonPerturbedNormal ) ) );
+	dxy = max( dxy, max( abs( dFdx( normal ) ), abs( dFdy( normal ) ) ) * ( 0.25 + 0.75 * gfxWet ) );   // widen highlights where the relief is finer than a pixel (wet gravel / asphalt glitter)`)
+    .replace('material.roughness = max( roughnessFactor, 0.0525 );', 'material.roughness = max( roughnessFactor * ( 1.0 - 0.6 * gfxWet ), 0.0525 );');
 
   // every material (unless it overrides onBeforeCompile and calls injectGlobals) gets the globals
   THREE.Material.prototype.onBeforeCompile = function (shader) { injectGlobals(shader); };

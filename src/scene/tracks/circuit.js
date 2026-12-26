@@ -9,7 +9,7 @@ import { Batch, boxG, cylG, sphG, xf } from '../batch.js';
 import { figure, buntingMesh } from '../ground.js';
 import { textureOf } from '../materials.js';
 import { G } from '../../graphics/shared.js';
-import { scatterTrees } from './scatter.js';
+import { scatterTrees, scatterGrass } from './scatter.js';
 import { createRegistry } from './registry.js';
 
 const LAP = 3218 / 3;
@@ -620,6 +620,8 @@ export function planCircuit(seed) {
     const keepOut = (x, z) => { nw.project2(x, z, qq); const sm = ((qq.s % LAP) + LAP) % LAP; return (sm < 270 || sm > LAP - 60) && qq.dist < 62; };
     const trees = scatterTrees({ net: nw, terrain, lib, parent, seed: sd, chunk: 125, perChunk: 60, minClear: 14, maxOff: 90, mix: [1.4, 1.2, 0.6, 0.6, 0.2, 1, 1.2, 1], salt: 5, exclude: keepOut });
     for (const t of trees) items.push({ center: t.center, radius: t.radius, groups: [{ obj: t.near, max: 80 }, { obj: t.far, min: 70, max: 300 }] });
+    // short, mown grass on the run-off (not in the gravel trap, not along the pit straight)
+    items.push(...scatterGrass({ net: nw, terrain, lib, parent, seed: sd, count: 620, size: [0.3, 0.55], cool: true, off: (s, side, r) => (s < 175 || s > LAP - 60 || gravelAt(s, side) ? null : 1.65 + r * (OFF0 - 2.0)) }));
     return { items, update, startLights, setRaceState };
   }
 

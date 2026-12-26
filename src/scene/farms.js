@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { mulberry32, clamp, smoothstep } from './util.js';
 import { Batch, boxG, cylG, sphG, prismG, xf } from './batch.js';
+import { leafCanopy } from './scenery.js';
 
 const FARM_OFFSET = 68;
 export function planFarms(track, seed) {
@@ -283,10 +284,12 @@ export function buildFarm(farm, { terrain, lib }) {
     add('woodWeathered', cylG(0.45, 0.75, 6, 8, 2), xf(0, 3, 0), [0.55, 0.45, 0.38]);
     const bt = between(new THREE.Vector3(0, 4.4, 0), new THREE.Vector3(2.8, 5.0, 0));
     add('woodWeathered', cylG(0.18, 0.28, bt.len, 6, 2), bt.m, [0.55, 0.45, 0.38]);
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * 6.28 + 0.4, rr = i === 0 ? 0 : 2.4;
-      add('foliage', sphG(R(2.4, 3.3), 8, 6, 3), xf(Math.cos(a) * rr + 0.5, 7.2 + R(-0.7, 1.0) + (i === 0 ? 1.2 : 0), Math.sin(a) * rr, 0, 0, 0, 1, 0.8, 1), [R(0.7, 0.95), R(0.85, 1.05), R(0.6, 0.8)]);
+    const clumps = [];
+    for (let i = 0; i < 9; i++) {
+      const a = (i / 8) * 6.28 + 0.4, rr = i === 0 ? 0 : 2.9, rad = R(1.9, 2.5);
+      clumps.push([Math.cos(a) * rr + 0.5, 7.2 + R(-0.9, 1.0) + (i === 0 ? 1.6 : 0), Math.sin(a) * rr, rad, rad * 0.75]);
     }
+    add('foliage', leafCanopy(clumps, 22, 2.2, [1, 1, 1], [1, 1, 1], 21), xf(0, 0, 0), [R(0.7, 0.9), R(0.85, 1.0), R(0.55, 0.7)]);
   });
   const swing = new THREE.Group();
   {

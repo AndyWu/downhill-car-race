@@ -29,11 +29,52 @@ void main() {
 	gl_FragColor = vec4( c, 1.0 );
 }`;
 
+// Contact shadows: half-res screen-space ambient occlusion from the resolved scene depth, then one depth-aware blur.
+const AO_FS = /* glsl */`
+precision highp float; varying vec2 vUv; uniform highp sampler2D tDepth; uniform vec2 uTexel, uNF; uniform vec2 uProj; uniform float uRad;
+float vz( vec2 uv ) { float d = texture2D( tDepth, uv ).x; return uNF.x * uNF.y / ( uNF.y - d * ( uNF.y - uNF.x ) ); }
+vec3 vp( vec2 uv, float z ) { return vec3( ( uv * 2.0 - 1.0 ) / uProj * z, - z ); }
+void main() {
+	vec2 vC = ( floor( vUv / uTexel ) + 0.5 ) * uTexel;   // half-res pixels sit exactly between depth texels: snap, or rounding draws bands
+	float z = vz( vC );
+	if ( z > 70.0 ) { gl_FragColor = vec4( 1.0, z, 0.0, 1.0 ); return; }
+	vec3 p = vp( vC, z );
+	// face normal from the nearer neighbour on each axis (no halos along silhouettes)
+	vec2 ex = vec2( uTexel.x, 0.0 ), ey = vec2( 0.0, uTexel.y );
+	vec3 r = vp( vC + ex, vz( vC + ex ) ) - p, l = p - vp( vC - ex, vz( vC - ex ) );
+	vec3 u = vp( vC + ey, vz( vC + ey ) ) - p, b = p - vp( vC - ey, vz( vC - ey ) );
+	vec3 n = normalize( cross( abs( r.z ) < abs( l.z ) ? r : l, abs( u.z ) < abs( b.z ) ? u : b ) );
+	float phi = 6.2831853 * fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
+	float rad = min( uRad * uProj.y * 0.5 / z, 0.16 ), occ = 0.0;
+	for ( int i = 0; i < 12; i ++ ) {
+		float f = ( float( i ) + 0.5 ) / 12.0, a = phi + float( i ) * 2.3999632;
+		vec2 uv = vUv + vec2( cos( a ) * uProj.x / uProj.y, sin( a ) ) * rad * f;
+		uv = ( floor( uv / uTexel ) + 0.5 ) * uTexel;
+		vec3 v = vp( uv, vz( uv ) ) - p;
+		float d2 = dot( v, v );
+		occ += max( 0.0, dot( v, n ) - 0.012 - 0.0025 * z ) / ( d2 + 0.02 ) * smoothstep( uRad * uRad * 2.2, 0.0, d2 );
+	}
+	float ao = 1.0 - clamp( occ * uRad * 1.9 / 12.0, 0.0, 0.85 );
+	gl_FragColor = vec4( mix( ao, 1.0, smoothstep( 35.0, 70.0, z ) ), z, 0.0, 1.0 );
+}`;
+const AOBLUR_FS = /* glsl */`
+precision highp float; varying vec2 vUv; uniform sampler2D tSrc; uniform vec2 uTexel;
+void main() {
+	vec4 c = texture2D( tSrc, vUv ); float s = c.r, w = 1.0;
+	for ( int y = -2; y <= 2; y ++ ) for ( int x = -2; x <= 2; x ++ ) {
+		if ( x == 0 && y == 0 ) continue;
+		vec4 t = texture2D( tSrc, vUv + vec2( float( x ), float( y ) ) * uTexel );
+		float k = max( 0.0, 1.0 - abs( t.g - c.g ) / ( 0.12 + 0.03 * c.g ) );
+		s += t.r * k; w += k;
+	}
+	gl_FragColor = vec4( s / w, c.g, 0.0, 1.0 );
+}`;
+
 const FINAL_FS = /* glsl */`
 precision highp float;
 #define MAXD ${MAXD}
 varying vec2 vUv;
-uniform sampler2D tScene, tB1, tB2;
+uniform sampler2D tScene, tB1, tB2, tAO;
 uniform float uTime, uMotion, uBloom, uVig, uGrain, uExposure, uAspect, uGrade, uCool, uDesat;
 uniform int uDropN;
 uniform vec4 uDA[ MAXD ];
@@ -105,6 +146,9 @@ void main() {
 		for ( int k = 0; k < 7; k ++ ) c += texture2D( tScene, suv - dv * ( float( k ) + j ) / 6.0 ).rgb;
 		c /= 7.0;
 	} else c = texture2D( tScene, suv ).rgb;
+	#ifdef AO
+	{ float ao = texture2D( tAO, suv ).r; float lA = dot( c, vec3( 0.3, 0.59, 0.11 ) ); c *= mix( vec3( ao ), vec3( 1.0 ), 0.45 * smoothstep( 0.5, 2.5, lA ) ); }   // bright, sunlit pixels keep more light
+	#endif
 	// ---- bloom ----
 	c += ( texture2D( tB1, suv ).rgb * 0.5 + texture2D( tB2, suv ).rgb * 0.75 ) * uBloom;
 	// ---- splatter composite (scene-lit) ----
@@ -117,7 +161,7 @@ void main() {
 	vec3 s = toSRGB( t );
 	float lum = dot( s, vec3( 0.2126, 0.7152, 0.0722 ) );
 	float gdom = clamp( ( s.g - max( s.r, s.b ) ) * 4.0, 0.0, 1.0 );
-	s = mix( s, vec3( lum ), gdom * 0.42 * uGrade );
+	s = mix( s, vec3( lum ), gdom * 0.3 * uGrade );
 	s.r += gdom * 0.018 * uGrade; s.b -= gdom * 0.01 * uGrade;
 	s *= mix( vec3( 1.0 ), mix( vec3( 0.92, 0.99, 1.06 ), vec3( 1.06, 1.0, 0.92 ), smoothstep( 0.2, 0.85, lum ) ), 0.65 * uGrade );
 	s = mix( s, s * s * ( 3.0 - 2.0 * s ), 0.2 * uGrade );
@@ -139,8 +183,10 @@ export function createPostFX(renderer, scene, camera, opts = {}) {
   const type = hdr ? THREE.HalfFloatType : THREE.UnsignedByteType;
   const tier = getTier();
   const samples = opts.msaa ?? tier.msaa;
-  const P = { bloom: opts.bloom ?? (tier.bloom ? 0.5 : 0), bloomThreshold: opts.bloomThreshold ?? 1.4, vignette: opts.vignette ?? 0.55, grain: opts.grain ?? 0.04, grade: opts.grade ?? tier.grade, motion: opts.motionBlur ?? (tier.motionBlur ? 1 : 0) };
+  const P = { bloom: opts.bloom ?? (tier.bloom ? 0.5 : 0), bloomThreshold: opts.bloomThreshold ?? 1.4, vignette: opts.vignette ?? 0.22, grain: opts.grain ?? 0.014, grade: opts.grade ?? tier.grade, motion: opts.motionBlur ?? (tier.motionBlur ? 1 : 0) };
   const mk = (w, h, s = 0, depth = false) => new THREE.WebGLRenderTarget(w, h, { type, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: depth, samples: s, generateMipmaps: false });
+  const aoOn = !!(opts.ao ?? tier.ao) && hdr;
+  let rtAO = null, rtAO2 = null;
   let rtScene = null, rtBright, rtA1, rtB1, rtA2, rtB2;
   const size = new THREE.Vector2();
 
@@ -155,18 +201,26 @@ export function createPostFX(renderer, scene, camera, opts = {}) {
   const blurM = sm(BLUR_FS, { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } });
   const dA = Array.from({ length: MAXD }, () => new THREE.Vector4()), dB = Array.from({ length: MAXD }, () => new THREE.Vector4());
   const finalM = sm(FINAL_FS, {
-    tScene: { value: null }, tB1: { value: null }, tB2: { value: null }, uTime: { value: 0 }, uMotion: { value: 0 }, uBloom: { value: 0.5 },
+    tScene: { value: null }, tB1: { value: null }, tB2: { value: null }, tAO: { value: null }, uTime: { value: 0 }, uMotion: { value: 0 }, uBloom: { value: 0.5 },
     uVig: { value: 0.5 }, uGrain: { value: 0.04 }, uExposure: { value: 1 }, uAspect: { value: 1 }, uGrade: { value: 1 }, uCool: { value: 0 }, uDesat: { value: 0 },
     uDropN: { value: 0 }, uDA: { value: dA }, uDB: { value: dB },
   });
   if (tier.refraction) finalM.defines.REFRACT = 1;
+  if (aoOn) finalM.defines.AO = 1;
+  const aoM = sm(AO_FS, { tDepth: { value: null }, uTexel: { value: new THREE.Vector2() }, uNF: { value: new THREE.Vector2() }, uProj: { value: new THREE.Vector2() }, uRad: { value: 0.75 } });
+  const aoBlurM = sm(AOBLUR_FS, { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() } });
 
   function allocate() {
     renderer.getDrawingBufferSize(size);
     const s = gfx.scale ?? 1;
     const W = Math.max(8, Math.round(size.x * s)), H = Math.max(8, Math.round(size.y * s));
-    for (const t of [rtScene, rtBright, rtA1, rtB1, rtA2, rtB2]) t?.dispose();
+    for (const t of [rtScene, rtBright, rtA1, rtB1, rtA2, rtB2, rtAO, rtAO2]) { t?.depthTexture?.dispose(); t?.dispose(); }
     rtScene = mk(W, H, samples, true);
+    if (aoOn) {
+      rtScene.depthTexture = new THREE.DepthTexture(W, H, THREE.UnsignedIntType);
+      rtAO = mk(Math.max(2, W >> 1), Math.max(2, H >> 1)); rtAO2 = mk(rtAO.width, rtAO.height);
+      rtAO.texture.minFilter = rtAO.texture.magFilter = THREE.NearestFilter;
+    }
     const bs = P.bloom > 0.001 ? 1 : 0; // bloom disabled (low tier): keep 2x2 stubs
     const sz = (d) => (bs ? Math.max(2, d) : 2);
     rtBright = mk(sz(W >> 1), sz(H >> 1));
@@ -277,6 +331,14 @@ export function createPostFX(renderer, scene, camera, opts = {}) {
     renderer.setRenderTarget(rtScene);
     renderer.render(scene, camera);
 
+    if (aoOn) {
+      const pe = camera.projectionMatrix.elements, A = aoM.uniforms;
+      A.tDepth.value = rtScene.depthTexture; A.uTexel.value.set(1 / rtScene.width, 1 / rtScene.height); A.uNF.value.set(camera.near, camera.far); A.uProj.value.set(pe[0], pe[5]);
+      pass(aoM, rtAO);
+      aoBlurM.uniforms.tSrc.value = rtAO.texture; aoBlurM.uniforms.uTexel.value.set(1 / rtAO.width, 1 / rtAO.height);
+      pass(aoBlurM, rtAO2);
+      finalM.uniforms.tAO.value = rtAO2.texture;
+    }
     const bloomOn = P.bloom > 0.001;
     if (bloomOn) {
       brightM.uniforms.tSrc.value = rtScene.texture;
@@ -292,7 +354,7 @@ export function createPostFX(renderer, scene, camera, opts = {}) {
     U.uCool.value = G.gfxCool.value; U.uDesat.value = G.gfxDesat.value;
     U.uTime.value = time; U.uBloom.value = bloomOn ? P.bloom : 0;
     U.uMotion.value = P.motion * 0.02 * Math.min(1, Math.max(0, (speed - 10) / 30));
-    U.uVig.value = P.vignette + Math.min(0.2, speed * 0.004); U.uGrain.value = P.grain; U.uGrade.value = P.grade;
+    U.uVig.value = P.vignette + Math.min(0.2, speed * 0.003); U.uGrain.value = P.grain; U.uGrade.value = P.grade;
     U.uExposure.value = renderer.toneMappingExposure;
     pass(finalM, null);
   }
@@ -312,6 +374,6 @@ export function createPostFX(renderer, scene, camera, opts = {}) {
     /** tweak at runtime: { bloom, bloomThreshold, vignette, grain, grade, motion } */
     setParams(o) { Object.assign(P, o); },
     params: P, drops,
-    dispose() { for (const t of [rtScene, rtBright, rtA1, rtB1, rtA2, rtB2]) t?.dispose(); brightM.dispose(); blurM.dispose(); finalM.dispose(); tri.dispose(); },
+    dispose() { for (const t of [rtScene, rtBright, rtA1, rtB1, rtA2, rtB2, rtAO, rtAO2]) { t?.depthTexture?.dispose(); t?.dispose(); } aoM.dispose(); aoBlurM.dispose(); brightM.dispose(); blurM.dispose(); finalM.dispose(); tri.dispose(); },
   };
 }

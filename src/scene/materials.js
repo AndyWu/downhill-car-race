@@ -104,18 +104,23 @@ const TEX = {
     let tas = 0; if (hh > 0.9) { const px = (hh * 977 % 1) * 0.6 + 0.2, py = (hh * 613 % 1) * 0.6 + 0.2, dx = u * cell - cx - px, dy = v * cell - cy - py; tas = Math.exp(-(dx * dx + dy * dy) / 0.05) * sh; }
     const k = sh * (0.8 + 0.3 * streak); return [c[0] * k + 70 * tas, c[1] * k + 66 * tas, c[2] * k + 28 * tas];
   }),
-  cornCard: () => {
-    const S = 128, data = new Uint8Array(S * S * 4);
-    const disc = (cx, cy, r, col) => { for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(S - 1, Math.ceil(cy + r)); y++) for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(S - 1, Math.ceil(cx + r)); x++) if ((x - cx) ** 2 + (y - cy) ** 2 <= r * r) { const i = (y * S + x) * 4; data[i] = col[0]; data[i + 1] = col[1]; data[i + 2] = col[2]; data[i + 3] = 255; } };
-    for (let y = 0; y < S; y++) disc(S / 2 + Math.sin(y * 0.05) * 1.5, y, 2.2, [96, 118, 46]);
-    for (let k = 0; k < 7; k++) for (const sg of [-1, 1]) {
-      const y0 = S * (0.88 - k * 0.11), len = S * (0.30 - k * 0.012);
-      for (let t = 0; t <= 1; t += 0.02) {
-        const x = S / 2 + sg * t * len, y = y0 - t * S * 0.16 + t * t * S * 0.26, r = 3.4 * (1 - t * 0.85) + 0.6;
-        disc(x, y, r, k % 2 ? [70, 112, 38] : [92, 134, 48]);
+  cornCard: () => {   // one corn plant (row S-1 = ground): stalk, arching leaves with a pale mid-rib, tassel on top
+    const S = 256, data = new Uint8Array(S * S * 4);
+    for (let i = 0; i < S * S; i++) { data[i * 4] = 74; data[i * 4 + 1] = 96; data[i * 4 + 2] = 38; }   // bled leaf colour under alpha 0
+    const px = (x, y, c, k) => { x = Math.round(x); y = Math.round(y); if (x < 1 || y < 1 || x >= S - 1 || y >= S) return; const i = (y * S + x) * 4; data[i] = clamp(c[0] * k, 0, 255); data[i + 1] = clamp(c[1] * k, 0, 255); data[i + 2] = clamp(c[2] * k, 0, 255); data[i + 3] = 255; };
+    const stalkX = (y) => S / 2 + Math.sin(y * 0.02) * 3;
+    const leaf = (y0, sg, len, rise, droop, wd, tone) => {
+      const n = Math.ceil(len * 3);
+      for (let q = 0; q <= n; q++) {
+        const t = q / n, x = stalkX(y0) + sg * len * (t - 0.12 * t * t), y = y0 - rise * t + droop * t * t * t + rise * 0.2 * t * t, w = wd * Math.min(1, 0.4 + t * 3.2) * Math.pow(1 - t, 0.55) + 0.5;
+        for (let d = -w; d <= w; d += 0.5) { const e = Math.abs(d) / w, rib = Math.abs(d) < 0.8 ? 1.35 : 1; px(x, y + d, tone, (d < 0 ? 1.06 : 0.76) * (0.82 + 0.25 * t) * rib * (1 - 0.12 * e) * (0.94 + 0.12 * ihash(q >> 2, Math.round(d * 2), 9))); }
       }
-    }
-    for (let t = 0; t < 14; t++) disc(S / 2 + (t % 2 ? 4 : -4) * (t / 14), 3 + t, 1.6, [196, 168, 72]);
+    };
+    const back = [[62, 92, 30], [74, 104, 34]], front = [[98, 134, 46], [112, 146, 52], [88, 124, 42], [134, 146, 64]];
+    for (let k = 0; k < 9; k++) leaf(S * (0.93 - k * 0.088), k % 2 ? 1 : -1, S * (0.36 + 0.1 * ihash(k, 1, 7)), S * (0.11 + 0.07 * ihash(k, 2, 7)), S * (0.12 + 0.14 * ihash(k, 3, 7)), 4.4, back[k % 2]);
+    for (let y = S * 0.1; y < S; y += 0.5) for (let d = -3.2; d <= 3.2; d += 0.5) px(stalkX(y) + d, y, y % 24 < 2 ? [122, 118, 62] : [104, 122, 54], 1.1 - 0.16 * (d + 1) * (d > 0 ? 1 : 0.4));
+    for (let k = 0; k < 10; k++) leaf(S * (0.97 - k * 0.083), k % 2 ? -1 : 1, S * (0.32 + 0.14 * ihash(k, 4, 7)), S * (0.13 + 0.08 * ihash(k, 5, 7)), S * (0.14 + 0.16 * ihash(k, 6, 7)), 5.2, front[Math.floor(ihash(k, 8, 7) * 4)]);
+    for (let k = 0; k < 9; k++) { const a = (k / 8 - 0.5) * 1.5, l = S * (0.1 + 0.03 * ihash(k, 9, 7)); for (let q = 0; q < l; q++) for (let d = -1; d <= 1; d++) px(stalkX(0) + Math.sin(a) * q + d, S * 0.13 - Math.cos(a) * q, [186, 160, 88], 0.8 + 0.35 * ihash(q >> 1, k + d, 5)); }
     const tt = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
     tt.wrapS = tt.wrapT = THREE.ClampToEdgeWrapping; tt.magFilter = THREE.LinearFilter; tt.minFilter = THREE.LinearMipmapLinearFilter; tt.generateMipmaps = true; tt.flipY = false; tt.colorSpace = THREE.SRGBColorSpace; tt.needsUpdate = true;
     return tt;

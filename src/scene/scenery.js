@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { mulberry32, Noise, clamp, smoothstep, lerp, ihash } from './util.js';
 import { Batch, boxG, cylG, prep, xf } from './batch.js';
 import { bannerTexture } from './materials.js';
+import { getTier } from '../graphics/quality.js';
 
 export const SCENERY_CHUNK = 125;
 
@@ -34,56 +35,89 @@ export function blob(r, detail, seed, squash = 0.8) {
 }
 const lerp3 = (a, b, t, o) => { o[0] = lerp(a[0], b[0], t); o[1] = lerp(a[1], b[1], t); o[2] = lerp(a[2], b[2], t); };
 
+// ---------- leaf-card canopies (foliage atlas: u 0..0.5 broadleaf clump, 0.5..1 conifer branch) ----------
+const _u = new THREE.Vector3(), _v = new THREE.Vector3(), _n = new THREE.Vector3(), _w = new THREE.Vector3();
+/** push one card (2 triangles) centred at c, half axes a (u) / b (v), with one shared canopy-shaped normal and a base / tip colour */
+function pushCard(o, c, a, b, n, u0, c0, c1) {
+  const q = [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]];
+  for (const [i, j] of q) {
+    o.p.push(c.x + a.x * i + b.x * j, c.y + a.y * i + b.y * j, c.z + a.z * i + b.z * j);
+    o.n.push(n.x, n.y, n.z); o.u.push(u0 + (i + 1) * 0.25, (j + 1) * 0.5);
+    const k = j > 0 ? c1 : c0; o.c.push(k[0], k[1], k[2]);
+  }
+}
+function cardGeo(o) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(o.p, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(o.n, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(o.u, 2)); g.setAttribute('color', new THREE.Float32BufferAttribute(o.c, 3));
+  g.computeBoundingSphere(); return g;
+}
+/** clumps: [x, y, z, rx, ry]; cards are spread through each ellipsoid's outer shell; darker inside and underneath, brighter on top */
+export function leafCanopy(clumps, perClump, size, lo, hi, seed) {
+  const r = mulberry32(seed * 7919 + 5), o = { p: [], n: [], u: [], c: [] };
+  let y0 = 1e9, y1 = -1e9; for (const q of clumps) { y0 = Math.min(y0, q[1] - q[4]); y1 = Math.max(y1, q[1] + q[4]); }
+  const c0 = [0, 0, 0], c1 = [0, 0, 0];
+  for (const q of clumps) for (let i = 0; i < perClump; i++) {
+    const cy = 1 - 2 * (i + 0.5) / perClump, sy = Math.sqrt(1 - cy * cy), a = i * 2.39996 + r() * 0.8, k = i % 5 === 0 ? 0.35 + r() * 0.2 : 0.68 + r() * 0.36;
+    _n.set(Math.cos(a) * sy, cy, Math.sin(a) * sy);
+    _w.set(q[0] + _n.x * q[3] * k, q[1] + _n.y * q[4] * k, q[2] + _n.z * q[3] * k);
+    // the card faces roughly outwards, tilted at random, and is rolled about its own axis
+    _u.set(r() - 0.5, r() - 0.5, r() - 0.5).multiplyScalar(1.5).add(_n).normalize();
+    _v.set(r() - 0.5, r() + 0.2, r() - 0.5).cross(_u).normalize(); _u.cross(_v).normalize();
+    const sz = size * (0.72 + r() * 0.56) * 0.5; _v.multiplyScalar(sz); _u.multiplyScalar(sz);
+    const t = clamp((_w.y - y0) / (y1 - y0), 0, 1), b = (0.42 + 0.58 * smoothstep(0.4, 0.95, k)) * (0.86 + r() * 0.28), t2 = clamp(t + 0.12, 0, 1);
+    for (let m = 0; m < 3; m++) { c0[m] = lerp(lo[m], hi[m], t) * b; c1[m] = lerp(lo[m], hi[m], t2) * b; }
+    _n.y += 0.35; _n.normalize();
+    pushCard(o, _w, _v, _u, _n, 0, c0, c1);
+  }
+  return cardGeo(o);
+}
+
 export function makePine(seed, narrow = 1) {
   const r = mulberry32(seed * 91 + 3);
   const bark = (x, y, z, o) => { o[0] = 0.55; o[1] = 0.45; o[2] = 0.38; };
-  const trunk = mergeParts([{ g: cylG(0.12, 0.28, 9, 6, 2), m: xf(0, 4.5, 0), shade: bark }]);
-  const cones = [], tiers = 4 + Math.floor(r() * 3);
-  for (let i = 0; i < tiers; i++) {
-    const k = i / (tiers - 1), rad = (2.6 - k * 2.0) * narrow * (0.9 + r() * 0.25), h = 2.6 + r() * 0.8 - k * 0.5, y = 2.0 + k * 7 * (0.9 + r() * 0.1) - 0.7;
-    cones.push({
-      g: new THREE.ConeGeometry(rad, h, 7 + Math.floor(r() * 3), 1), m: xf((r() - 0.5) * 0.25, y + h / 2, (r() - 0.5) * 0.25, 0, r() * 6, 0),
-      shade: (x, yy, z, o) => { const t = clamp((yy - y) / h, 0, 1); lerp3([0.12, 0.25, 0.14], [0.24, 0.4, 0.2], t, o); },
-    });
+  const trunk = mergeParts([{ g: cylG(0.05, 0.27, 10, 7, 2), m: xf(0, 5, 0), shade: bark }]);
+  const o = { p: [], n: [], u: [], c: [] }, whorls = 15, c0 = [0, 0, 0], c1 = [0, 0, 0], lo = [0.42, 0.5, 0.42], hi = [1.0, 1.15, 0.9];
+  for (let i = 0; i < whorls; i++) {
+    const k = i / (whorls - 1), y = 1.5 + 8.2 * Math.pow(k, 0.92), len = (3.0 * Math.pow(1 - k, 0.8) + 0.45) * (0.5 + 0.5 * narrow) * (0.88 + r() * 0.24), n = k > 0.85 ? 4 : 7, a0 = r() * 6.28;
+    for (let j = 0; j < n; j++) {
+      const a = a0 + (j / n) * 6.283 + (r() - 0.5) * 0.35, droop = lerp(-0.42, 0.35, k) + (r() - 0.5) * 0.22, roll = (r() - 0.5) * 1.1, L = len * (0.82 + r() * 0.3);
+      _u.set(Math.cos(a) * Math.cos(droop), Math.sin(droop), Math.sin(a) * Math.cos(droop));                  // along the branch
+      _v.set(-Math.sin(a), 0, Math.cos(a)); _n.copy(_v).cross(_u).normalize(); if (_n.y < 0) _n.negate();
+      _v.multiplyScalar(Math.cos(roll)).addScaledVector(_n, Math.sin(roll));
+      _w.set(0, y, 0).addScaledVector(_u, L * 0.5);
+      _n.multiplyScalar(0.75).addScaledVector(_u, 0.6).normalize();
+      const b = 0.85 + r() * 0.3; for (let m = 0; m < 3; m++) { c0[m] = lo[m] * b * (0.6 + 0.4 * k); c1[m] = lerp(lo[m], hi[m], 0.55 + 0.45 * k) * b; }
+      pushCard(o, _w, _v.multiplyScalar(L * 0.42), _u.multiplyScalar(L * 0.5), _n, 0.5, c0, c1);
+    }
   }
-  return { trunk, canopy: mergeParts(cones), h: 10 };
+  for (let j = 0; j < 2; j++) pushCard(o, _w.set(0, 10.1, 0), _v.set(j ? 0.4 : 0, 0, j ? 0 : 0.4), _u.set(0, 0.8, 0), _n.set(0, 1, 0), 0.5, lo, hi);   // leader
+  return { trunk, canopy: cardGeo(o), h: 10 };
 }
 export function makeOak(seed, maple = false) {
   const r = mulberry32(seed * 57 + 11);
   const barkc = (x, y, z, o) => { o[0] = 0.5; o[1] = 0.42; o[2] = 0.36; };
   const lean = (r() - 0.5) * 0.3;
-  const trunk = mergeParts([
-    { g: cylG(0.32, 0.55, 3.4, 7, 2), m: xf(0, 1.7, 0, lean, 0, lean), shade: barkc },
-    { g: cylG(0.14, 0.24, 2.4, 5, 2), m: xf(0.9, 3.6, 0, 0, 0, -0.7 - r() * 0.3), shade: barkc },
-    { g: cylG(0.12, 0.2, 2.2, 5, 2), m: xf(-0.8, 3.7, 0.3, 0.2, 0, 0.5 + r() * 0.3), shade: barkc },
-  ]);
-  const blobs = [], nb = 4 + Math.floor(r() * 3);
+  const parts = [{ g: cylG(0.3, 0.55, 3.6, 8, 2), m: xf(0, 1.8, 0, lean * 0.5, 0, lean * 0.5), shade: barkc }];
+  const clumps = [], nb = 6 + Math.floor(r() * 3), k = maple ? 0.86 : 1, up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), q = new THREE.Quaternion();
   for (let i = 0; i < nb; i++) {
-    const a = (i / nb) * 6.28 + r(), rr = i === 0 ? 0 : 1.8 + r() * 0.9, y = (i === 0 ? 6.9 : 5.3 + r() * 1.6), rad = (i === 0 ? 2.7 : 1.9 + r() * 0.6) * (maple ? 0.85 : 1);
+    const a = (i / (nb - 1)) * 6.28 + r() * 0.7, top = i === 0, rr = top ? 0 : 1.75 + r() * 0.95, y = top ? 7.3 : 4.9 + r() * 1.7, rad = (top ? 2.2 : 1.45 + r() * 0.55) * k;
     const cx = Math.cos(a) * rr, cz = Math.sin(a) * rr;
-    blobs.push({
-      g: blob(rad, 1, seed * 7 + i, 0.7 + r() * 0.25), m: xf(cx, y, cz, 0, i, 0),
-      shade: (x, yy, z, o) => { const t = clamp((yy - (y - rad)) / (rad * 1.6), 0, 1); lerp3([0.2, 0.34, 0.14], [0.42, 0.58, 0.22], t, o); },
-    });
+    clumps.push([cx, y, cz, rad, rad * 0.8]);
+    dir.set(cx * 0.85, y - 3.2, cz * 0.85); const len = dir.length(); q.setFromUnitVectors(up, dir.clone().normalize());   // a limb runs from the fork into every clump
+    parts.push({ g: cylG(0.05, 0.2, len, 5, 2), m: new THREE.Matrix4().compose(new THREE.Vector3(0, 3.2, 0).addScaledVector(dir, 0.5), q.clone(), new THREE.Vector3(1, 1, 1)), shade: barkc });
   }
-  return { trunk, canopy: mergeParts(blobs), h: 9.2 };
+  return { trunk: mergeParts(parts), canopy: leafCanopy(clumps, 17, 1.85 * k, [0.42, 0.5, 0.36], [1.15, 1.25, 0.85], seed), h: 9.2 };
 }
 export function makePoplar(seed) {
-  const trunk = mergeParts([{ g: cylG(0.1, 0.22, 5, 6, 2), m: xf(0, 2.5, 0), shade: (x, y, z, o) => { o[0] = 0.58; o[1] = 0.52; o[2] = 0.45; } }]);
-  const blobs = [[0, 4.2, 1.1, 1.7], [0.1, 6.2, 0.95, 1.9], [-0.1, 8.2, 0.75, 1.9], [0, 10, 0.5, 1.6]].map((q, i) => ({
-    g: blob(q[2], 1, seed + i, q[3]), m: xf(q[0], q[1], 0, 0, i, 0),
-    shade: (x, y, z, o) => { const t = clamp((y - (q[1] - 2)) / 4, 0, 1); lerp3([0.2, 0.36, 0.14], [0.4, 0.56, 0.2], t, o); },
-  }));
-  return { trunk, canopy: mergeParts(blobs), h: 11.5 };
+  const trunk = mergeParts([{ g: cylG(0.05, 0.22, 10, 6, 2), m: xf(0, 5, 0), shade: (x, y, z, o) => { o[0] = 0.58; o[1] = 0.52; o[2] = 0.45; } }]);
+  const clumps = [[0, 3.6, 0, 0.8, 1.5], [0.12, 5.4, 0.05, 0.95, 1.7], [-0.1, 7.3, 0, 0.85, 1.7], [0.05, 9.1, 0, 0.62, 1.6], [0, 10.6, 0, 0.32, 1.1]];
+  return { trunk, canopy: leafCanopy(clumps, 17, 1.25, [0.48, 0.58, 0.38], [1.1, 1.22, 0.8], seed), h: 11.5 };
 }
 export function makeBirch(seed) {
-  const trunk = mergeParts([{ g: cylG(0.1, 0.17, 8, 6, 2), m: xf(0, 4, 0), shade: (x, y, z, o) => { const m = ihash(Math.round(y * 3), 0, seed) > 0.7 ? 0.3 : 1.35; o[0] = m; o[1] = m; o[2] = m * 0.95; } }]);
-  const blobs = [];
-  [[0, 7.8, 0, 1.3, 1.6], [0.4, 6.0, 0.3, 1.2, 1.3], [-0.4, 8.9, -0.2, 0.8, 1.1]].forEach((q, i) => blobs.push({
-    g: blob(q[3], 1, seed + i, q[4]), m: xf(q[0], q[1], q[2], 0, i, 0),
-    shade: (x, y, z, o) => { const t = clamp((y - (q[1] - 1)) / 3, 0, 1); lerp3([0.42, 0.55, 0.18], [0.66, 0.74, 0.28], t, o); },
-  }));
-  return { trunk, canopy: mergeParts(blobs), h: 10 };
+  const trunk = mergeParts([{ g: cylG(0.05, 0.17, 9, 7, 2), m: xf(0, 4.5, 0), shade: (x, y, z, o) => { const m = ihash(Math.round(y * 3), 0, seed) > 0.7 ? 0.3 : 1.35; o[0] = m; o[1] = m; o[2] = m * 0.95; } }]);
+  const clumps = [[0, 7.6, 0, 1.25, 1.5], [0.65, 6.0, 0.35, 1.0, 1.1], [-0.6, 5.3, -0.3, 0.9, 0.95], [-0.3, 8.9, -0.2, 0.75, 1.1]];
+  return { trunk, canopy: leafCanopy(clumps, 16, 1.25, [0.72, 0.78, 0.44], [1.45, 1.4, 0.85], seed), h: 10 };
 }
 export function makeDead(seed) {
   const col = (x, y, z, o) => { o[0] = 0.62; o[1] = 0.58; o[2] = 0.52; };
@@ -92,12 +126,8 @@ export function makeDead(seed) {
   return { trunk: mergeParts(parts), canopy: null, h: 6.5 };
 }
 export function makeBush(seed) {
-  const blobs = [];
-  [[0, 0.5, 0, 0.8], [0.7, 0.4, 0.3, 0.6], [-0.6, 0.4, -0.3, 0.65], [0.1, 0.9, -0.2, 0.55]].forEach((q, i) => blobs.push({
-    g: blob(q[3], 0, seed + i, 0.85), m: xf(q[0], q[1], q[2]),
-    shade: (x, y, z, o) => { const t = clamp(y / 1.4, 0, 1); lerp3([0.16, 0.28, 0.12], [0.36, 0.5, 0.2], t, o); },
-  }));
-  return { trunk: null, canopy: mergeParts(blobs), h: 1.6 };
+  const clumps = [[0, 0.6, 0, 0.75, 0.62], [0.72, 0.42, 0.3, 0.55, 0.45], [-0.62, 0.44, -0.3, 0.6, 0.48]];
+  return { trunk: null, canopy: leafCanopy(clumps, 13, 0.95, [0.42, 0.5, 0.36], [1.05, 1.15, 0.8], seed), h: 1.6 };
 }
 export function makeRock(seed) {
   const g = new THREE.IcosahedronGeometry(1, 1);
@@ -114,14 +144,16 @@ export function makeRock(seed) {
 export function makeGrass() {
   const rng = mulberry32(5);
   const P = [], C = [], N = [];
-  const blade = (ang, lean, h, w, r) => {
-    const cx = Math.cos(ang) * r, cz = Math.sin(ang) * r, px = -Math.sin(ang) * w, pz = Math.cos(ang) * w;
-    const lx = Math.cos(ang + 0.3) * lean, lz = Math.sin(ang + 0.3) * lean;
-    const vs = [[cx - px, 0, cz - pz], [cx + px, 0, cz + pz], [cx + lx, h, cz + lz]];
-    const cols = [[0.16, 0.24, 0.08], [0.16, 0.24, 0.08], [0.34, 0.48, 0.15]];
-    for (let i = 0; i < 3; i++) { P.push(...vs[i]); C.push(...cols[i]); N.push(0, 1, 0); }
+  const col = (t, k) => [lerp(0.09, 0.46, t) * k, lerp(0.13, 0.52, t) * k, lerp(0.04, 0.2, t) * k];
+  // a curved blade: two quads tapering to a point (3 triangles), bending over towards the tip
+  const blade = (ang, bend, h, w, r) => {
+    const cx = Math.cos(ang) * r, cz = Math.sin(ang) * r, ya = ang + rng() * 2, px = -Math.sin(ya) * w, pz = Math.cos(ya) * w, k = 0.8 + rng() * 0.4;
+    const at = (t) => [cx + Math.cos(ang) * bend * t * t, h * (t - 0.18 * bend / h * t * t), cz + Math.sin(ang) * bend * t * t];
+    const a = at(0), m = at(0.55), e = at(1), W = 0.72;
+    const L0 = [a[0] - px, a[1], a[2] - pz], R0 = [a[0] + px, a[1], a[2] + pz], L1 = [m[0] - px * W, m[1], m[2] - pz * W], R1 = [m[0] + px * W, m[1], m[2] + pz * W];
+    for (const [v, t] of [[L0, 0], [R0, 0], [R1, 0.55], [L0, 0], [R1, 0.55], [L1, 0.55], [L1, 0.55], [R1, 0.55], [e, 1]]) { P.push(...v); C.push(...col(t, k)); N.push(Math.cos(ang) * 0.25, 1, Math.sin(ang) * 0.25); }
   };
-  for (let i = 0; i < 8; i++) blade(rng() * 6.28, rng() * 0.2 + 0.04, 0.25 + rng() * 0.38, 0.02 + rng() * 0.02, rng() * 0.2);
+  for (let i = 0; i < 13; i++) { const h = 0.16 + rng() * 0.34; blade(rng() * 6.28, h * (0.25 + rng() * 0.65), h, 0.006 + rng() * 0.007, Math.sqrt(rng()) * 0.2); }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(P.length / 3 * 2), 2));
@@ -182,13 +214,13 @@ export function bakeTrees(items, part) {
 export function makeFarConifer() {
   return mergeParts([
     { g: cylG(0.22, 0.3, 3, 4, 2), m: xf(0, 1.5, 0), shade: (x, y, z, o) => { o[0] = 0.4; o[1] = 0.32; o[2] = 0.25; } },
-    { g: new THREE.ConeGeometry(2.2, 8, 6, 1), m: xf(0, 6.0, 0), shade: (x, y, z, o) => { const t = clamp((y - 2) / 8, 0, 1); lerp3([0.12, 0.24, 0.13], [0.22, 0.36, 0.18], t, o); } },
+    { g: new THREE.ConeGeometry(2.2, 8, 6, 1), m: xf(0, 6.0, 0), shade: (x, y, z, o) => { const t = clamp((y - 2) / 8, 0, 1); lerp3([0.03, 0.05, 0.03], [0.08, 0.12, 0.06], t, o); } },
   ]);
 }
 export function makeFarBroad() {
   return mergeParts([
     { g: cylG(0.3, 0.45, 4, 4, 2), m: xf(0, 2, 0), shade: (x, y, z, o) => { o[0] = 0.4; o[1] = 0.32; o[2] = 0.25; } },
-    { g: blob(2.9, 0, 3, 0.8), m: xf(0, 6.2, 0), shade: (x, y, z, o) => { const t = clamp((y - 4) / 5, 0, 1); lerp3([0.2, 0.33, 0.14], [0.4, 0.55, 0.22], t, o); } },
+    { g: blob(2.9, 1, 3, 0.8), m: xf(0, 6.2, 0), shade: (x, y, z, o) => { const t = clamp((y - 4) / 5, 0, 1); lerp3([0.05, 0.07, 0.025], [0.13, 0.17, 0.06], t, o); } },
   ]);
 }
 
@@ -465,7 +497,7 @@ export function buildScenery({ track, terrain, field, lib, parent, L, seed, farm
   for (let c = 0; c < nG; c++) {
     const s0 = c * GP, s1 = Math.min(L + 40, s0 + GP);
     const rng = mulberry32(seed * 777 + c * 13 + 3), o = {};
-    const ms = [], cols = [], count = 800;
+    const ms = [], cols = [], count = Math.round(850 * getTier().grass);
     for (let i = 0; i < count; i++) {
       const s = s0 + rng() * (s1 - s0), side = rng() < 0.5 ? -1 : 1;
       track.atS(s, pp);
@@ -481,7 +513,7 @@ export function buildScenery({ track, terrain, field, lib, parent, L, seed, farm
       cols.push(new THREE.Color(0.7 + t * 0.35, 0.8 + t * 0.15 - rng() * 0.1, 0.5 + rng() * 0.3));
     }
     if (!ms.length) continue;
-    const m = mkInst(grassGeo, grassMat, ms, cols, false, false); m.name = 'grass';
+    const m = mkInst(grassGeo, grassMat, ms, cols, false, true); m.name = 'grass';
     track.atS((s0 + s1) / 2, pp);
     parent.add(m);
     grass.push({ mesh: m, center: new THREE.Vector3(pp.px, pp.py, pp.pz), radius: (s1 - s0) / 2 + 24 });

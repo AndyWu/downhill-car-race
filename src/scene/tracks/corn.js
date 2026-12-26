@@ -11,7 +11,7 @@ import { buildFarm } from '../farms.js';
 import { figure, buntingMesh } from '../ground.js';
 import { bannerTexture, textureOf } from '../materials.js';
 import { G } from '../../graphics/shared.js';
-import { scatterTrees } from './scatter.js';
+import { scatterTrees, scatterGrass } from './scatter.js';
 import { createRegistry } from './registry.js';
 
 const PRE = 40, POST = 70, LEN = 3218;
@@ -189,7 +189,7 @@ export function planCorn(seed) {
       for (let q = 0; q < 2; q++) {
         const a = q * Math.PI / 2, cx = Math.cos(a) * 0.75, cz = Math.sin(a) * 0.75, b = pos.length / 3;
         pos.push(-cx, 0, -cz, cx, 0, cz, cx, 1, cz, -cx, 1, -cz);
-        uv.push(0, 1, 1, 1, 1, 0, 0, 0); nrm.push(0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1);
+        uv.push(0, 1, 1, 1, 1, 0, 0, 0); nrm.push(0, 0.8, 0.6, 0, 0.8, 0.6, 0, 0.9, 0.44, 0, 0.9, 0.44);
         idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
       }
       const g = new THREE.BufferGeometry();
@@ -204,6 +204,7 @@ export function planCorn(seed) {
         if (prevC) prevC.call(cardMat, shader, r);
         shader.vertexShader = shader.vertexShader.replace('#include <common>', '#include <common>\nvarying float vCamD;').replace('#include <project_vertex>', '#include <project_vertex>\nvCamD = length(mvPosition.xyz);');
         shader.fragmentShader = shader.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vCamD;')
+          .replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0'))   // both sides of a leaf card are lit alike
           .replace('#include <alphatest_fragment>', '#include <alphatest_fragment>\nif (vCamD < 1.7) { float fk = smoothstep(0.45, 1.7, vCamD); if (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) > fk) discard; }');
       };
       cardMat.customProgramCacheKey = () => prevKey() + '|camfade';
@@ -697,6 +698,8 @@ export function planCorn(seed) {
     // ---------------------------------------------------------------- background trees
     const trees = scatterTrees({ net: nw, terrain, lib, parent, seed: sd, chunk: 125, perChunk: 34, minClear: 42, maxOff: 70, mix: [0.4, 0.3, 1.2, 1, 1, 1, 0.8, 0.8], salt: 14 });
     for (const t of trees) items.push({ center: t.center, radius: t.radius, groups: [{ obj: t.near, max: 80 }, { obj: t.far, min: 70, max: 400 }] });
+    // tufts on the lane verge at the foot of the corn, and a wider strip in the open clearings
+    items.push(...scatterGrass({ net: nw, terrain, lib, parent, seed: sd, count: 620, size: [0.6, 1.25], off: (s, side, r) => { const w = openAt(s, side); return w.kind === 'plaza' && w.w > 0.3 ? null : 0.15 + r * (w.w > 0.3 ? Math.min(6, w.fl) : 1.3); } }));
     const birds = createBirds({ lib, parent, terrain, main, rnd, perch });
     // corn-only dusk fill: a warm hemisphere light that lifts the lane and the corn walls around dusk (night ~0.55), fading out again at full night
     const DUSK_SKY = new THREE.Color(0xffb98a), DUSK_GND = new THREE.Color(0x9a5a3c), NIGHT_SKY = new THREE.Color(0xa9bde8), NIGHT_GND = new THREE.Color(0x8a6a58);

@@ -339,6 +339,8 @@ export function planVillage(seed) {
     }
     // decoration on a blank wall face: local frame M (x along the street, y up, z away from the street, face on z=0), wall height hgt
     const DOOR = [[0.42, 0.28, 0.2], [0.2, 0.34, 0.3], [0.55, 0.2, 0.18], [0.3, 0.26, 0.4], [0.5, 0.38, 0.2]];
+    const ivyCard = new THREE.PlaneGeometry(1, 1).rotateY(Math.PI);   // faces the street (-z), broadleaf half of the foliage atlas
+    for (let i = 0, uv = ivyCard.attributes.uv; i < uv.count; i++) uv.setX(i, uv.getX(i) * 0.5);
     const wallDecor = (b, M, x0, x1, hgt, rr, dense, wb) => {
       const L = (m) => M.clone().multiply(m);
       for (let x = x0 + 0.6 + rr() * 1.2; x < x1 - 0.9; x += (dense ? 1.5 : 2.6) + rr() * (dense ? 2.6 : 4.2)) {
@@ -357,8 +359,11 @@ export function planVillage(seed) {
           for (const sx of [-1, 1]) b.add('woodWeathered', boxG(0.42, 1.1, 0.06, 1), L(xf(x + sx * 0.74, y, -0.07)), [sc[0] * 1.2, sc[1] * 1.2, sc[2] * 1.2]);
           if (rr() < 0.55) { const fc = FLOW[Math.floor(rr() * 4)]; b.add('woodWeathered', boxG(1.05, 0.2, 0.26, 1), L(xf(x, y - 0.68, -0.14)), [0.55, 0.4, 0.3]); b.add('dark', boxG(0.95, 0.2, 0.22, 1), L(xf(x, y - 0.55, -0.14)), [fc[0] * 0.8, fc[1] * 0.8, fc[2] * 0.8]); }
         } else if (t < 0.86) {   // ivy patch: a flat carpet of small leaf cards lying on the wall (no lumpy volumes)
-          const n = 40 + Math.floor(rr() * 14), top = hgt * (0.7 + rr() * 0.3), wd = 0.55 + rr() * 0.5;
-          for (let i = 0; i < n; i++) { const g = rr(), yy = 0.2 + (top - 0.2) * Math.pow(rr(), 0.85), xx = x + (rr() - 0.5) * wd * 2 * (1 - 0.35 * yy / top); b.add('dark', boxG(0.2 + g * 0.09, 0.15 + g * 0.05, 0.015, 1), L(xf(xx, yy, -0.045 - rr() * 0.025, (rr() - 0.5) * 0.3, (rr() - 0.5) * 0.3, rr() * 3.14)), [0.1 + g * 0.12, 0.3 + g * 0.22, 0.07 + g * 0.07]); }
+          const n = 26 + Math.floor(rr() * 10), top = hgt * (0.7 + rr() * 0.3), wd = 0.55 + rr() * 0.5;
+          for (let i = 0; i < n; i++) {
+            const g = rr(), yy = 0.15 + (top - 0.2) * Math.pow(rr(), 0.85), xx = x + (rr() - 0.5) * wd * 2 * (1 - 0.35 * yy / top), sz = 0.42 + g * 0.26, br = 0.65 + rr() * 0.5;
+            b.add('foliage', ivyCard, L(xf(xx, yy, -0.05 - rr() * 0.07, (rr() - 0.5) * 0.45, (rr() - 0.5) * 0.45, rr() * 6.28, sz, sz, sz)), [0.72 * br, 1.0 * br, 0.62 * br]);
+          }
           x += 0.6;
         } else x += 0.6;
       }

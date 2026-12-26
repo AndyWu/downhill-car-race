@@ -10,24 +10,24 @@ const deg = Math.PI / 180;
 /** Time-of-day presets. Colours are sRGB hex (converted to linear on construction). */
 export const TIME_PRESETS = {
   day: {
-    elev: 52, azim: 140, sunColor: C(0xfff0d8), sunInt: 3.4,
-    hemiSky: C(0xa5c6ea), hemiGround: C(0x6e5e48), hemiInt: 0.95,
-    zenith: C(0x3f78b8), horizon: C(0xb6cad6), ground: C(0x77746a), haze: C(0xd2d8d6),
-    fog: C(0xaebfc8), fogDensity: 0.0032, fogSun: C(0x9a8a60), exposure: 0.95, env: 0.75,
+    elev: 40, azim: 140, sunColor: C(0xffecd0), sunInt: 5.0,
+    hemiSky: C(0xa5c6ea), hemiGround: C(0x6e5e48), hemiInt: 0.8,
+    zenith: C(0x2f6cb8), horizon: C(0xafcbe0), ground: C(0x77746a), haze: C(0xd2d8d6),
+    fog: C(0xaebfc8), fogDensity: 0.0024, fogSun: C(0x9a8a60), exposure: 1.1, env: 0.75,
     cover: 0.5, cloudLit: C(0xffffff), cloudShade: C(0x7f8da0), glow: 0.35, disc: 28, stars: 0, night: 0,
   },
   golden: {
-    elev: 11, azim: 108, sunColor: C(0xffa850), sunInt: 3.6,
-    hemiSky: C(0x8aa6cc), hemiGround: C(0x5e4636), hemiInt: 0.6,
+    elev: 11, azim: 108, sunColor: C(0xffa850), sunInt: 4.6,
+    hemiSky: C(0x8aa6cc), hemiGround: C(0x5e4636), hemiInt: 0.95,
     zenith: C(0x4a6c9e), horizon: C(0xe9b58c), ground: C(0x7a6558), haze: C(0xf4c08e),
-    fog: C(0xd3b093), fogDensity: 0.0042, fogSun: C(0xc88a4a), exposure: 1.0, env: 0.5,
+    fog: C(0xd3b093), fogDensity: 0.0042, fogSun: C(0xc88a4a), exposure: 1.25, env: 1.0,
     cover: 0.42, cloudLit: C(0xffc890), cloudShade: C(0x6a6f8c), glow: 0.7, disc: 40, stars: 0, night: 0,
   },
   dusk: {
-    elev: 0.8, azim: 95, sunColor: C(0xff6a38), sunInt: 2.2,
-    hemiSky: C(0x6070a0), hemiGround: C(0x3a3038), hemiInt: 0.85,
-    zenith: C(0x1c2a58), horizon: C(0xd6805f), ground: C(0x38303a), haze: C(0xc8688a),
-    fog: C(0x8a6a78), fogDensity: 0.0052, fogSun: C(0xd05a30), exposure: 1.3, env: 0.45,
+    elev: 0.8, azim: 95, sunColor: C(0xff9a68), sunInt: 2.0,
+    hemiSky: C(0x7888b4), hemiGround: C(0x3a3038), hemiInt: 1.15,
+    zenith: C(0x1c2a58), horizon: C(0xd99878), ground: C(0x38303a), haze: C(0xc08c94),
+    fog: C(0x7e7482), fogDensity: 0.0052, fogSun: C(0xb86a48), exposure: 1.3, env: 0.75,
     cover: 0.35, cloudLit: C(0xff8a68), cloudShade: C(0x3a3e66), glow: 0.9, disc: 30, stars: 0, night: 0.55,
   },
   night: {

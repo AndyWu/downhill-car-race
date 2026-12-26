@@ -67,6 +67,18 @@ export function createMaterials(renderer, opts = {}) {
   T.rubber = RECIPES.rubber(small, aniso);
   M.rubber = pbr(T.rubber, { name: 'rubber' });
 
+  // ---- streets and buildings (village, speedway) + corn wall
+  T.cobbles = RECIPES.cobbles(big, aniso);
+  M.cobbles = pbr(T.cobbles, { name: 'cobbles', normalScale: new THREE.Vector2(1.2, 1.2) });
+  T.asphalt = RECIPES.asphalt(small, aniso);
+  M.asphalt = pbr(T.asphalt, { name: 'asphalt', normalScale: new THREE.Vector2(0.5, 0.5) });
+  T.asphaltLines = RECIPES.asphaltLines(big, aniso);
+  M.asphaltLines = pbr(T.asphaltLines, { name: 'asphaltLines', normalScale: new THREE.Vector2(0.32, 0.32) });
+  M.asphaltLines.normalMap = T.asphalt.normalMap.clone();   // stone relief at its own 1 m scale, finer than the 13 x 8 m painted tile
+  M.asphaltLines.normalMap.repeat.set(13, 8); M.asphaltLines.normalMap.needsUpdate = true;
+  for (const k of ['plaster', 'brickwall', 'roofTile', 'concrete', 'cornwall', 'cornTop']) { T[k] = RECIPES[k](small, aniso); M[k] = pbr(T[k], { name: k }); }
+  M.cornwall.side = M.cornTop.side = THREE.DoubleSide;
+
   // stochastic (hex) sampling: low = off, medium = gravel only, default/high = gravel + road detail layer
   if (tier.stochastic >= 1) applyStochastic(M.gravel, { mode: 'full', scale: 3.0 });
   if (tier.stochastic >= 2) applyStochastic(M.dirtRoad, { mode: 'detail', detailScale: 2.3, detailStrength: 0.55, detailMean: 0.12 });
@@ -75,6 +87,10 @@ export function createMaterials(renderer, opts = {}) {
   applyMacro(M.grass, { scale: 0.08, strength: 0.5, tint: 0.5 });
   applyMacro(M.sand, { scale: 0.08, strength: 0.4, tint: 0.4 });
   applyMacro(M.gravel, { scale: 0.09, strength: 0.4, tint: 0.4 });
+  applyMacro(M.cobbles, { scale: 0.11, strength: 0.45, tint: 0.6 });
+  applyMacro(M.asphaltLines, { scale: 0.13, strength: 0.4, tint: 0.35 });
+  applyMacro(M.plaster, { scale: 0.13, strength: 0.28, tint: 0.4 });
+  applyMacro(M.concrete, { scale: 0.13, strength: 0.35, tint: 0.4 });
   applyMacro(M.rock, { scale: 0.1, strength: 0.35, tint: 0.3 });
 
   // ---- paintChipped: map.a = paint coverage. material.color tints the painted area only; chips show raw primer/rust.
@@ -183,7 +199,7 @@ export function createMaterials(renderer, opts = {}) {
   T.foliage = bakeFoliage(512, aniso);
   const wind = { value: 0.6 };
   M.foliage = timed(new THREE.MeshStandardMaterial({
-    name: 'foliage', map: T.foliage, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.72, metalness: 0,
+    name: 'foliage', map: T.foliage, alphaTest: 0.38, side: THREE.DoubleSide, roughness: 0.78, metalness: 0,
     color: new THREE.Color(0xc2cdb0), shadowSide: THREE.DoubleSide,
   }));
   M.foliage.userData.wind = wind;
@@ -194,16 +210,16 @@ export function createMaterials(renderer, opts = {}) {
       .replace('#include <common>', '#include <common>\nuniform float gWind; uniform float gfxTime; uniform float gfxWind;')
       .replace('#include <begin_vertex>', /* glsl */`#include <begin_vertex>
 	{
-		#ifdef USE_INSTANCING
-			vec2 gO = instanceMatrix[3].xz;
-		#else
-			vec2 gO = modelMatrix[3].xz;
-		#endif
+		#ifdef USE_INSTANCING   // merged meshes are in world space (position.y is an altitude there): the scene's own sway handles those
+		vec2 gO = instanceMatrix[3].xz;
 		float gh = max( position.y, 0.0 );
 		float gp = gfxTime * 1.6 + ( gO.x + gO.y ) * 0.37;
 		transformed.x += ( sin( gp + gh * 1.7 ) + 0.5 * sin( gp * 2.3 + gh * 3.1 ) ) * 0.018 * gh * ( gWind + gfxWind * 1.6 );
 		transformed.z += cos( gp * 0.9 + gh * 1.3 ) * 0.014 * gh * ( gWind + gfxWind * 1.6 );
+		#endif
 	}`);
+    // leaf cards carry canopy-shaped normals: do not flip them on back faces (that gave every second card a black side)
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', THREE.ShaderChunk.normal_fragment_begin.replace('gl_FrontFacing ? 1.0 : - 1.0', '1.0'));
     shader.fragmentShader = shader.fragmentShader.replace('#include <lights_fragment_end>', /* glsl */`#include <lights_fragment_end>
 	#if NUM_DIR_LIGHTS > 0
 	{
@@ -214,9 +230,9 @@ export function createMaterials(renderer, opts = {}) {
 	}
 	#endif`);
   };
-  M.foliage.customProgramCacheKey = () => 'gfxFoliage';
+  M.foliage.customProgramCacheKey = () => 'gfxFoliage2';
   // assign to foliage meshes so shadows honour the alpha cutout
-  M.foliage.userData.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: T.foliage, alphaTest: 0.5, side: THREE.DoubleSide });
+  M.foliage.userData.depthMaterial = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: T.foliage, alphaTest: 0.38, side: THREE.DoubleSide });
 
   /** Make any material decal-safe (polygon offset) so thin patches (mud, puddles) don't z-fight with terrain. */
   M.asDecal = (m, k = 1) => { m.polygonOffset = true; m.polygonOffsetFactor = -1 * k; m.polygonOffsetUnits = -2 * k; return m; };

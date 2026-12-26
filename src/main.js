@@ -111,7 +111,7 @@ async function boot() {
     LAPS = (world.flags && world.flags.laps) || Math.max(1, Math.round(TRACK_LENGTH / LAP_LENGTH));
     // alpha-tested foliage needs the cut-out depth material for shadows
     const foliageDepth = materials && materials.foliage && materials.foliage.userData && materials.foliage.userData.depthMaterial;
-    if (foliageDepth && world.group) world.group.traverse((o) => { if (o.isMesh && o.material && o.material.alphaTest > 0 && !o.customDepthMaterial) o.customDepthMaterial = foliageDepth; });
+    if (foliageDepth && world.group) world.group.traverse((o) => { if (o.isMesh && o.material && o.material.alphaTest > 0 && o.material.map === foliageDepth.map && !o.customDepthMaterial) o.customDepthMaterial = foliageDepth; });
     if (gfx && gfx.freezeStatic && world.group) safe(() => gfx.freezeStatic(world.group), 'freezeStatic');
     // water hazards for planar reflection
     waterSpots.length = 0;

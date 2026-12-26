@@ -66,6 +66,31 @@ function bake(name, size, shade, { normalStrength = 3, aniso = 8, needsOrm = tru
   return out;
 }
 
+/**
+ * Paints tapered, curved strokes (grass blades, corn leaves) into wrapping buffers. Each stroke has its own depth, so nearer strokes cover farther ones.
+ * returns { h: height 0..1 (0 = gap), t: position along the stroke 0..1, id: random id per stroke, e: 0 centre .. 1 edge }
+ */
+function strokes(N, count, seed, make) {
+  const h = new Float32Array(N * N), t = new Float32Array(N * N), id = new Float32Array(N * N), e = new Float32Array(N * N);
+  let q = seed >>> 0; const R = () => { q = (Math.imul(q, 1664525) + 1013904223) >>> 0; return q / 4294967296; };
+  const o = {};
+  for (let i = 0; i < count; i++) {
+    make(i / count, R, o);   // o: x, y (0..1 start), dx, dy (0..1 direction), bx, by (bend, 0..1), w (half width 0..1), z (base height), r (rise along the stroke)
+    const rid = R(), len = Math.hypot(o.dx, o.dy) + 0.5 * Math.hypot(o.bx, o.by), n = Math.max(3, Math.ceil(len * N * 1.6)), wp = o.w * N;
+    for (let k = 0; k <= n; k++) {
+      const s = k / n, x = (o.x + o.dx * s + o.bx * s * s) * N, y = (o.y + o.dy * s + o.by * s * s) * N, w = Math.max(0.55, wp * Math.min(1, (0.35 + s * 2.2)) * Math.pow(1 - s, 0.6)), z = o.z + o.r * s;
+      const tx = o.dx + 2 * o.bx * s, ty = o.dy + 2 * o.by * s, tl = Math.hypot(tx, ty) || 1, m = Math.ceil(w);
+      for (let j = -m; j <= m; j++) for (let l = -m; l <= m; l++) {
+        const px = Math.floor(x) + l, py = Math.floor(y) + j, d = Math.abs(((px + 0.5 - x) * -ty + (py + 0.5 - y) * tx) / tl), al = Math.abs(((px + 0.5 - x) * tx + (py + 0.5 - y) * ty) / tl);
+        if (d > w || al > 1) continue;
+        const p = (((py % N) + N) % N) * N + (((px % N) + N) % N), zz = z * (1 - 0.25 * (d / w) * (d / w));
+        if (zz > h[p]) { h[p] = zz; t[p] = s; id[p] = rid; e[p] = d / w; }
+      }
+    }
+  }
+  return { h, t, id, e };
+}
+
 const wrapd = (d) => d - Math.round(d);
 const set = (c, r, g, b) => { c.r = r; c.g = g; c.b = b; };
 const lerp3 = (c, r1, g1, b1, r2, g2, b2, t) => { c.r = mix(r1, r2, t); c.g = mix(g1, g2, t); c.b = mix(b1, b2, t); };
@@ -211,23 +236,122 @@ export const RECIPES = {
 
   // ---------------------------------------------------------------- muted grass ground
   grass(size, aniso) {
+    if (cache.has('grass' + size)) return cache.get('grass' + size);
+    const N = size, B = strokes(N, Math.round(N * N / 11), 71, (k, R, o) => {   // short blades lying in every direction, the top layer brightest
+      const a = R() * Math.PI * 2, l = 0.02 + R() * 0.026, c = (R() - 0.5) * 0.02;
+      o.x = R(); o.y = R(); o.dx = Math.cos(a) * l; o.dy = Math.sin(a) * l; o.bx = -Math.sin(a) * c; o.by = Math.cos(a) * c; o.w = 0.0036; o.z = 0.12 + k * 0.45; o.r = 0.4;
+    });
     return bake('grass', size, (u, v, c) => {
-      const clump = fbm(u, v, 8, 8, 4, 71), dry = fbm(u, v, 3, 3, 3, 73);
-      const A = vnoise(u * 128, v * 32, 128, 32, 72), B = vnoise(u * 32, v * 128, 32, 128, 75), C = vnoise(u * 90, v * 90, 90, 90, 76);
-      const blade = (A + B + C) / 3;
-      lerp3(c, 0.16, 0.25, 0.07, 0.3, 0.34, 0.12, clump);
-      const dr = smoothstep(0.45, 0.7, dry) * 0.6;
-      c.r = mix(c.r, 0.42, dr); c.g = mix(c.g, 0.36, dr); c.b = mix(c.b, 0.17, dr);
-      const soil = smoothstep(0.66, 0.78, fbm(u, v, 5, 5, 3, 74));
-      c.r = mix(c.r, 0.27, soil); c.g = mix(c.g, 0.2, soil); c.b = mix(c.b, 0.13, soil);
-      mul(c, 0.65 + blade * 0.7);
-      const l = c.r * 0.3 + c.g * 0.59 + c.b * 0.11; // desaturate a touch (TLoU palette)
-      c.r = mix(c.r, l, 0.18); c.g = mix(c.g, l, 0.18); c.b = mix(c.b, l, 0.18);
-      c.h = blade * 0.55 + clump * 0.3 + (1 - soil) * 0.1; c.rough = 0.92; c.ao = 0.5 + 0.5 * blade;
-    }, { normalStrength: 2.2, aniso });
+      const p = Math.round(v * N) * N + Math.round(u * N), h = B.h[p], id = B.id[p];
+      const clump = fbm(u, v, 8, 8, 4, 71), dry = fbm(u, v, 3, 3, 3, 73), soil = smoothstep(0.66, 0.8, fbm(u, v, 5, 5, 3, 74)) * (1 - 0.6 * h);
+      lerp3(c, 0.2, 0.29, 0.1, 0.34, 0.4, 0.16, clamp(clump * 0.7 + id * 0.45));
+      const dr = clamp(smoothstep(0.45, 0.72, dry) * 0.5 + (id > 0.86 ? 0.55 : 0));
+      c.r = mix(c.r, 0.48, dr); c.g = mix(c.g, 0.42, dr); c.b = mix(c.b, 0.22, dr);
+      c.r = mix(c.r, 0.3, soil); c.g = mix(c.g, 0.23, soil); c.b = mix(c.b, 0.15, soil);
+      mul(c, 0.5 + 0.72 * h);
+      c.h = h * 0.8 + clump * 0.2; c.rough = 0.88; c.ao = 0.45 + 0.6 * h;
+    }, { normalStrength: 0.85, aniso });
   },
-
-  // ---------------------------------------------------------------- dusty weathered boards (tile = 1x1 m, 4 boards, grain along U)
+  // ---------------------------------------------------------------- street and building surfaces (layouts match the flat fallbacks in scene/materials.js)
+  cobbles(size, aniso) {
+    const N = 12;   // rows / setts per tile (even, so the half-sett offset tiles)
+    return bake('cobbles', size, (u, v, c) => {
+      const wu = u + (vnoise(u * 14, v * 14, 14, 14, 301) - 0.5) * 0.012, wv = v + (vnoise(u * 14, v * 14, 14, 14, 302) - 0.5) * 0.012;
+      const rv = wv * N, row0 = Math.floor(rv), row = ((row0 % N) + N) % N, cu = wu * N + (row % 2) * 0.5 + (hash2(row, 3, 303) - 0.5) * 0.3, ci = Math.floor(cu), cell = ((ci % N) + N) % N;
+      const a = hash2(cell, row, 304), b = hash2(cell, row, 305), d = hash2(cell, row, 306);
+      const gx = 0.05 + a * 0.035, gy = 0.05 + b * 0.035, x = Math.abs(cu - ci - 0.5) * 2, y = Math.abs(rv - row0 - 0.5) * 2;
+      const dx = Math.max(0, x - (0.72 - gx)) / 0.28, dy = Math.max(0, y - (0.72 - gy)) / 0.28, r = Math.sqrt(dx * dx + dy * dy);   // rounded-corner sett
+      const top = 1 - smoothstep(0.62, 0.98, r), dome = 1 - 0.22 * (x * x + y * y);
+      const g = fbm(u, v, 32, 32, 3, 307), f = vnoise(u * 160, v * 160, 160, 160, 308), dirt = fbm(u, v, 4, 4, 3, 309);
+      lerp3(c, 0.4, 0.385, 0.36, 0.6, 0.575, 0.53, a * 0.75 + g * 0.3);
+      if (d > 0.9) { c.r *= 1.03; c.g *= 0.97; c.b *= 0.91; } else if (d < 0.14) mul(c, 0.87);
+      mul(c, 0.86 + f * 0.22);
+      const jr = 0.35 + dirt * 0.12, jg = 0.32 + dirt * 0.12, jb = 0.25 + dirt * 0.08;   // sandy, slightly mossy joints
+      c.r = mix(jr, c.r, top); c.g = mix(jg, c.g, top); c.b = mix(jb, c.b, top);
+      c.h = top * dome * (0.8 + 0.2 * b) * 0.85 + g * 0.1 + f * 0.03; c.rough = mix(0.95, 0.58 + 0.25 * g, top); c.ao = 0.68 + 0.32 * top;
+    }, { normalStrength: 1.0, aniso });
+  },
+  asphalt(size, aniso) {   // 2 m tile: dark binder with embedded stones
+    return bake('asphalt', size, (u, v, c) => {
+      const w = worley(u, v, 46, 311, W), f = fbm(u, v, 24, 24, 3, 312), n = fbm(u, v, 3, 3, 3, 313), id = w.id ?? f, st = 1 - smoothstep(0.25, 0.55, w.f1);
+      const k = 0.24 + n * 0.05 + st * (0.05 + 0.13 * id) + (f - 0.5) * 0.06;
+      set(c, k, k * 0.99, k * 0.97); c.h = st * 0.6 + f * 0.3; c.rough = 0.92 - st * 0.18; c.ao = 0.75 + 0.25 * st;
+    }, { normalStrength: 0.9, aniso });
+  },
+  asphaltLines(size, aniso) {   // u = across the whole road (edge lines at 0.154 / 0.846), v = 8 m along it: worn paint, tyre-polished lanes, stains
+    return bake('asphaltLines', size, (u, v, c) => {
+      const n = fbm(u, v, 6, 6, 4, 311), f = vnoise(u * 200, v * 200, 200, 200, 314), stain = smoothstep(0.6, 0.8, fbm(u, v, 5, 3, 3, 315));
+      const lane = Math.exp(-(((Math.abs(u - 0.5) - 0.13) / 0.075) ** 2)), rub = lane * (0.55 + 0.75 * vnoise(u * 60, v * 3, 60, 3, 316));
+      let k = (0.27 + n * 0.1) * (0.9 + 0.2 * f) * (1 - 0.3 * rub) * (1 - 0.22 * stain);
+      set(c, k * 1.0, k * 0.99, k * 0.97);
+      const line = Math.abs(u - 0.154) < 0.008 || Math.abs(u - 0.846) < 0.008 || (Math.abs(u - 0.5) < 0.006 && v < 0.5);
+      if (line) { const wear = smoothstep(0.42, 0.62, vnoise(u * 90, v * 90, 90, 90, 319) * 0.55 + n * 0.5); c.r = mix(0.86, k * 1.2, wear * 0.55); c.g = mix(0.86, k * 1.2, wear * 0.55); c.b = mix(0.82, k * 1.2, wear * 0.55); }
+      c.rough = 0.9 - 0.2 * rub - (line ? 0.25 : 0) - 0.12 * stain; c.h = 0.5; c.ao = 1;
+    }, { normalStrength: 0.1, aniso });
+  },
+  plaster(size, aniso) {
+    return bake('plaster', size, (u, v, c) => {
+      const n = fbm(u, v, 3, 3, 5, 321), m = fbm(u, v, 9, 9, 4, 322), f = vnoise(u * 110, v * 110, 110, 110, 323), stain = smoothstep(0.55, 0.8, fbm(u, v, 6, 2, 4, 324)), chip = 0.3 * smoothstep(0.6, 0.72, fbm(u, v, 7, 7, 4, 325));
+      lerp3(c, 0.76, 0.72, 0.64, 0.89, 0.86, 0.79, n * 0.7 + m * 0.3); mul(c, (0.95 + f * 0.08) * (1 - 0.13 * stain));
+      c.r = mix(c.r, 0.62, chip); c.g = mix(c.g, 0.56, chip); c.b = mix(c.b, 0.47, chip);
+      c.h = m * 0.5 + f * 0.12 - chip * 0.35 + 0.35; c.rough = 0.93; c.ao = 1 - 0.25 * chip;
+    }, { normalStrength: 0.8, aniso });
+  },
+  brickwall(size, aniso) {
+    return bake('brickwall', size, (u, v, c) => {
+      const w1 = (vnoise(u * 30, v * 30, 30, 30, 331) - 0.5) * 0.004, rv = (v + w1) * 14, row = Math.floor(rv), rw = ((row % 14) + 14) % 14, cu = (u + w1) * 6 + (rw % 2) * 0.5, ci = Math.floor(cu), cell = ((ci % 6) + 6) % 6, fu = cu - ci, fv = rv - row;
+      const h = hash2(cell, rw, 332), h2 = hash2(cell, rw, 333), g = fbm(u, v, 24, 24, 3, 334), f = vnoise(u * 120, v * 120, 120, 120, 335);
+      const top = smoothstep(0.03, 0.075, Math.min(fu, 1 - fu)) * smoothstep(0.06, 0.15, Math.min(fv, 1 - fv));
+      lerp3(c, 0.42, 0.2, 0.15, 0.68, 0.36, 0.26, h * 0.8 + g * 0.3); if (h2 > 0.85) mul(c, 0.68); mul(c, 0.88 + f * 0.22);
+      const m = 0.6 + g * 0.16; c.r = mix(m, c.r, top); c.g = mix(m * 0.96, c.g, top); c.b = mix(m * 0.87, c.b, top);
+      c.h = top * (0.7 + 0.2 * h2) + g * 0.12; c.rough = 0.93 - 0.1 * top * h; c.ao = 0.65 + 0.35 * top;
+    }, { normalStrength: 1.1, aniso });
+  },
+  roofTile(size, aniso) {
+    return bake('roofTile', size, (u, v, c) => {
+      const rv = v * 12, row = Math.floor(rv) % 12, cu = u * 8 + (row % 2) * 0.5, cell = Math.floor(cu) % 8, fu = cu - Math.floor(cu), fv = rv - Math.floor(rv);
+      const h = hash2(cell, row, 341), h2 = hash2(cell, row, 342), g = fbm(u, v, 16, 16, 4, 343), moss = smoothstep(0.62, 0.76, fbm(u, v, 5, 5, 4, 344));
+      const arch = Math.sqrt(Math.max(0, 1 - (2 * fu - 1) ** 2)), lap = 1 - fv, gap = smoothstep(0, 0.09, Math.min(fu, 1 - fu)), edge = smoothstep(0, 0.1, fv);
+      lerp3(c, 0.46, 0.22, 0.15, 0.74, 0.4, 0.27, h * 0.75 + g * 0.35); if (h2 > 0.88) mul(c, 0.7);
+      c.r = mix(c.r, 0.32, moss * 0.55); c.g = mix(c.g, 0.32, moss * 0.55); c.b = mix(c.b, 0.18, moss * 0.55);
+      mul(c, (0.55 + 0.45 * gap) * (0.62 + 0.38 * edge) * (0.9 + 0.2 * g)); c.h = arch * 0.5 + lap * 0.35 + g * 0.06; c.rough = 0.86; c.ao = (0.6 + 0.4 * gap) * (0.65 + 0.35 * edge);
+    }, { normalStrength: 1.1, aniso });
+  },
+  concrete(size, aniso) {
+    return bake('concrete', size, (u, v, c) => {
+      const n = fbm(u, v, 4, 4, 5, 351), f = vnoise(u * 120, v * 120, 120, 120, 352), pit = smoothstep(0.86, 0.93, vnoise(u * 44, v * 44, 44, 44, 353)), stain = smoothstep(0.55, 0.78, fbm(u, v, 5, 2, 4, 354));
+      const k = (0.52 + n * 0.17) * (0.94 + f * 0.1) * (1 - 0.12 * pit) * (1 - 0.16 * stain); set(c, k, k * 0.985, k * 0.95);
+      c.h = n * 0.4 + f * 0.1 - pit * 0.12 + 0.2; c.rough = 0.9; c.ao = 1 - 0.3 * pit;
+    }, { normalStrength: 0.8, aniso });
+  },
+  cornwall(size, aniso) {   // 1.9 m x 1.3 m of standing corn: stalks behind, long arching leaves in front (row 0 = ground side)
+    if (cache.has('cornwall' + size)) return cache.get('cornwall' + size);
+    const N = size, B = strokes(N, 230, 361, (k, R, o) => {
+      o.x = R(); o.y = R(); o.z = 0.25 + k * 0.5;
+      if (k < 0.12) { o.dx = (R() - 0.5) * 0.03; o.dy = 0.75; o.bx = 0; o.by = 0; o.w = 0.011; o.r = 0; o.z = 0.18 + R() * 0.12; return; }
+      const sd = R() < 0.5 ? -1 : 1, l = 0.2 + R() * 0.22; o.dx = sd * l * 0.55; o.dy = l * (1.0 + R() * 0.5); o.bx = sd * l * 0.5; o.by = -l * (0.8 + R() * 1.1); o.w = 0.016 + R() * 0.012; o.r = 0.25;
+    });
+    return bake('cornwall', size, (u, v, c) => {
+      const p = Math.round(v * N) * N + Math.round(u * N), h = B.h[p], id = B.id[p], e = B.e[p], f = vnoise(u * 90, v * 24, 90, 24, 362);
+      lerp3(c, 0.2, 0.31, 0.09, 0.45, 0.55, 0.2, id * 0.8 + f * 0.25); if (id > 0.9) { c.r = 0.55; c.g = 0.5; c.b = 0.27; }
+      mul(c, h > 0 ? 0.3 + 0.95 * h : 0.1); if (h > 0 && e < 0.16) mul(c, 1.22);
+      c.h = h; c.rough = 0.72; c.ao = 0.25 + 0.75 * h;
+    }, { normalStrength: 0.7, aniso });
+  },
+  cornTop(size, aniso) {   // the field from above, 3 m tile, 4 rows across u: leaves arching out of every row, dark gaps between the rows, pale tassels
+    if (cache.has('cornTop' + size)) return cache.get('cornTop' + size);
+    const N = size, B = strokes(N, 620, 371, (k, R, o) => {
+      const tas = k > 0.86, a = R() * Math.PI * 2, l = tas ? 0.02 + R() * 0.02 : 0.07 + R() * 0.07;
+      o.x = (Math.floor(R() * 4) + 0.5) / 4 + (R() - 0.5) * 0.05; o.y = R(); o.dx = Math.cos(a) * l; o.dy = Math.sin(a) * l; o.bx = (R() - 0.5) * 0.05; o.by = (R() - 0.5) * 0.05;
+      o.w = tas ? 0.004 : 0.011 + R() * 0.006; o.z = tas ? 0.95 : 0.55 + 0.35 * k; o.r = tas ? 0.05 : -0.35;
+    });
+    return bake('cornTop', size, (u, v, c) => {
+      const p = Math.round(v * N) * N + Math.round(u * N), h = B.h[p], id = B.id[p], e = B.e[p];
+      lerp3(c, 0.24, 0.36, 0.11, 0.48, 0.57, 0.22, id * 0.8 + 0.2 * vnoise(u * 40, v * 40, 40, 40, 372)); if (h > 0.93) set(c, 0.72, 0.63, 0.37);
+      mul(c, h > 0 ? 0.4 + 0.7 * h : 0.3); if (h > 0 && e < 0.16) mul(c, 1.18);
+      c.h = h; c.rough = 0.75; c.ao = 0.35 + 0.65 * h;
+    }, { normalStrength: 0.7, aniso });
+  },
   woodWeathered(size, aniso) {
     return bake('wood', size, (u, v, c) => {
       const bv = v * 4, b = Math.floor(bv), fv = bv - b;
@@ -378,59 +502,85 @@ export const RECIPES = {
   },
 };
 
-/** soft leaf-cluster atlas with alpha (canvas), RGB bled into transparent area to avoid dark mip halos */
+/**
+ * Leaf atlas with alpha (canvas, 2:1). u 0..0.5 = round clump of small broad leaves, u 0.5..1 = conifer branch (stem runs bottom -> top).
+ * RGB is bled into the transparent area so mips do not get dark halos.
+ */
 export function bakeFoliage(size, aniso) {
   const key = 'foliage' + size;
   if (cache.has(key)) return cache.get(key);
   const cv = document.createElement('canvas');
-  cv.width = cv.height = size;
-  const g = cv.getContext('2d');
-  g.clearRect(0, 0, size, size);
+  cv.width = size * 2; cv.height = size;
+  const g = cv.getContext('2d', { willReadFrequently: true });
   let s = 12345;
   const R = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
-  const leaf = (x, y, len, wid, ang, hue) => {
+  const leaf = (x, y, len, wid, ang, hue, lum) => {
     g.save(); g.translate(x, y); g.rotate(ang);
     const grd = g.createLinearGradient(0, -wid, 0, wid);
-    const l0 = 22 + hue * 14, l1 = 33 + hue * 16;
-    grd.addColorStop(0, `hsl(${78 + hue * 22},${34 + hue * 10}%,${l0}%)`);
-    grd.addColorStop(1, `hsl(${88 + hue * 20},${40 + hue * 8}%,${l1}%)`);
+    grd.addColorStop(0, `hsl(${76 + hue * 22},${30 + hue * 12}%,${lum}%)`);
+    grd.addColorStop(1, `hsl(${84 + hue * 22},${34 + hue * 10}%,${lum + 9}%)`);
     g.fillStyle = grd;
     g.beginPath(); g.moveTo(0, 0);
     g.bezierCurveTo(len * 0.25, -wid, len * 0.7, -wid * 0.8, len, 0);
     g.bezierCurveTo(len * 0.7, wid * 0.8, len * 0.25, wid, 0, 0);
     g.fill();
-    g.strokeStyle = `hsla(80,30%,${48 + hue * 10}%,0.55)`; g.lineWidth = Math.max(1, wid * 0.08);
-    g.beginPath(); g.moveTo(0, 0); g.lineTo(len * 0.95, 0); g.stroke();
-    g.lineWidth = Math.max(0.6, wid * 0.04); g.globalAlpha = 0.35;
-    for (let k = 1; k < 6; k++) { const px = len * k / 6.5; g.beginPath(); g.moveTo(px, 0); g.lineTo(px + len * 0.1, -wid * 0.55 * (1 - k / 7)); g.moveTo(px, 0); g.lineTo(px + len * 0.1, wid * 0.55 * (1 - k / 7)); g.stroke(); }
+    g.strokeStyle = `hsla(76,28%,${lum + 20}%,0.5)`; g.lineWidth = Math.max(0.7, wid * 0.12);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(len * 0.9, 0); g.stroke();
     g.restore();
   };
-  // a few twigs fanning out from the bottom centre
-  const branches = 9;
-  for (let b = 0; b < branches; b++) {
-    const ba = -Math.PI / 2 + (b / (branches - 1) - 0.5) * 2.2 + (R() - 0.5) * 0.2;
-    const bl = size * (0.35 + R() * 0.25);
-    const bx = size * 0.5, by = size * 0.96;
-    g.strokeStyle = 'rgb(58,44,30)'; g.lineWidth = size * 0.012;
-    g.beginPath(); g.moveTo(bx, by); g.lineTo(bx + Math.cos(ba) * bl, by + Math.sin(ba) * bl); g.stroke();
-    const nl = 7;
-    for (let k = 1; k <= nl; k++) {
-      const t = k / nl, px = bx + Math.cos(ba) * bl * t, py = by + Math.sin(ba) * bl * t;
-      for (const side of [-1, 1]) leaf(px, py, size * (0.13 + R() * 0.05), size * (0.035 + R() * 0.012), ba + side * (0.7 + R() * 0.5), R());
+  // ---- broadleaf clump: twigs radiating from the middle, then leaves from the dark inside layer to the bright outside layer
+  const c = size / 2;
+  g.strokeStyle = 'rgb(62,48,34)';
+  for (let b = 0; b < 9; b++) {
+    const a = (b / 9) * Math.PI * 2 + R() * 0.4, l = size * (0.26 + R() * 0.14);
+    g.lineWidth = size * 0.008; g.beginPath(); g.moveTo(c, c); g.quadraticCurveTo(c + Math.cos(a + 0.3) * l * 0.5, c + Math.sin(a + 0.3) * l * 0.5, c + Math.cos(a) * l, c + Math.sin(a) * l); g.stroke();
+  }
+  const N = 330;
+  for (let i = 0; i < N; i++) {
+    const t = i / N, a = R() * Math.PI * 2, lobes = 0.86 + 0.14 * Math.sin(a * 5 + 1) * Math.cos(a * 3);
+    const r = Math.pow(R(), 0.6) * size * 0.405 * lobes, len = size * (0.062 + R() * 0.034);
+    leaf(c + Math.cos(a) * r, c + Math.sin(a) * r, len, len * (0.27 + R() * 0.08), a + (R() - 0.5) * 2.4, R(), 15 + t * 17 + R() * 7);
+  }
+  // ---- conifer branch: a stem with drooping side twigs, needles on both sides of every twig
+  const ox = size, cx = size * 1.5;
+  g.save(); g.beginPath(); g.rect(ox + 2, 0, size - 2, size); g.clip();
+  const needles = (x0, y0, x1, y1, nl, lum) => {
+    const L = Math.hypot(x1 - x0, y1 - y0), a = Math.atan2(y1 - y0, x1 - x0), n = Math.ceil(L / (size * 0.0062));
+    for (let i = 0; i < n; i++) {
+      const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t;
+      for (const sd of [-1, 1]) {
+        const na = a + sd * (0.75 + R() * 0.4), ln = nl * (0.7 + R() * 0.5) * (1 - 0.35 * t);
+        g.strokeStyle = `hsl(${100 + R() * 30},${22 + R() * 14}%,${lum + R() * 10}%)`; g.lineWidth = size * 0.0055;
+        g.beginPath(); g.moveTo(x, y); g.lineTo(x + Math.cos(na) * ln, y + Math.sin(na) * ln); g.stroke();
+      }
     }
-    leaf(bx + Math.cos(ba) * bl, by + Math.sin(ba) * bl, size * 0.14, size * 0.04, ba, R());
+  };
+  g.strokeStyle = 'rgb(66,50,36)'; g.lineWidth = size * 0.014; g.beginPath(); g.moveTo(cx, size); g.lineTo(cx, size * 0.08); g.stroke();
+  for (let i = 0; i < 13; i++) {
+    const t = i / 12, y = size * (0.95 - t * 0.8), l = size * (0.41 - 0.3 * t) * (0.85 + R() * 0.25);
+    for (const sd of [-1, 1]) {
+      const ang = -Math.PI / 2 + sd * (0.98 + R() * 0.16);
+      const ex = cx + Math.cos(ang) * l, ey = y + Math.sin(ang) * l;
+      g.strokeStyle = 'rgb(66,50,36)'; g.lineWidth = size * 0.007; g.beginPath(); g.moveTo(cx, y); g.lineTo(ex, ey); g.stroke();
+      needles(cx, y, ex, ey, size * 0.052, 14 + t * 8);
+    }
   }
-  const img = g.getImageData(0, 0, size, size), d = img.data;
-  // bleed average leaf colour into transparent texels & binarise-ish alpha for alphaTest
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] < 8) { d[i] = 56; d[i + 1] = 78; d[i + 2] = 30; }
+  needles(cx, size * 0.98, cx, size * 0.05, size * 0.05, 22);
+  g.restore();
+  const img = g.getImageData(0, 0, size * 2, size), d = img.data;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size * 2; x++) {
+    const i = (y * size * 2 + x) * 4;
+    if (d[i + 3] < 8) { if (x < size) { d[i] = 58; d[i + 1] = 74; d[i + 2] = 36; } else { d[i] = 40; d[i + 1] = 56; d[i + 2] = 38; } d[i + 3] = 1; }   // alpha 1/255 keeps the bled colour through the premultiplied canvas
   }
-  g.putImageData(img, 0, 0);
-  const tex = new THREE.CanvasTexture(cv);
+  // upload raw bytes (a canvas would premultiply and lose the bled colour)
+  const flip = new Uint8Array(d.length), row = size * 2 * 4;
+  for (let y = 0; y < size; y++) flip.set(d.subarray(y * row, (y + 1) * row), (size - 1 - y) * row);
+  const tex = new THREE.DataTexture(flip, size * 2, size, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = aniso; tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.generateMipmaps = true; tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.name = 'foliage_albedo';
+  tex.name = 'foliage_albedo'; tex.needsUpdate = true;
   cache.set(key, tex);
   return tex;
 }
